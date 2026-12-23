@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-**Codex や Claude Code で、Clojure 系・EDN を含むコードベースをローカルのコードグラフから探索できます。Cloud サービスや MCP の登録は不要です。**
+**Codex や Claude Code などのコーディングエージェントで、Clojure 系・EDN を含むコードベースをローカルのコードグラフから探索できます。Cloud サービスや MCP の登録は不要です。**
 
 SpannerCG Local は [SpannerCG](https://github.com/cloudspannerecosystem/spannercg) を Linux 上でローカル利用するための独立した拡張キットです。SpannerCG の優れたコードグラフ機能を活かしながらも、本来の Google Cloud Spanner を使わず、SQLite でローカル完結するようにしました。リポジトリ内の定義と関係を索引化し、コーディングエージェントが関連ソースとともに呼び出し元・参照・変更の影響範囲を調査できます。
 

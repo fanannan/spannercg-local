@@ -2,7 +2,7 @@
 
 [日本語](README.jp.md)
 
-**Explore your codebase with Codex or Claude Code using a local code graph, including Clojure-family code and EDN. No cloud service or MCP registration is required.**
+**Explore your codebase with coding agents such as Codex and Claude Code using a local code graph, including Clojure-family code and EDN. No cloud service or MCP registration is required.**
 
 SpannerCG Local is an independent extension of [SpannerCG](https://github.com/cloudspannerecosystem/spannercg) for Linux. It retains SpannerCG’s powerful code graph capabilities while running entirely locally on SQLite, without Google Cloud Spanner. It indexes definitions and relationships in your repository, so a coding agent can investigate callers, references, and change impact together with the relevant source code.
 
