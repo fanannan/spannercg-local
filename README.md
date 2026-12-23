@@ -2,16 +2,20 @@
 
 [日本語](README.jp.md)
 
-An independent extension kit for [SpannerCG](https://github.com/cloudspannerecosystem/spannercg) that runs on Linux with a local SQLite code graph and adds Clojure-family and EDN analysis for Codex and Claude Code.
+**Explore your codebase with Codex or Claude Code using a local code graph, including Clojure-family code and EDN. No cloud service or MCP registration is required.**
+
+SpannerCG Local is an independent extension of [SpannerCG](https://github.com/cloudspannerecosystem/spannercg) for Linux. It indexes definitions and relationships in your repository using SQLite, so a coding agent can investigate callers, references, and change impact together with the relevant source code.
+
+- **Find relationships across files.** Trace how a function is used, what it calls, and what may be affected by a change, without repeatedly searching the entire repository.
+- **Explore Clojure and EDN together.** Follow a handler reference in an EDN configuration to its Clojure definition, or find the EDN files that refer to a definition. Explore namespaced keyword occurrences across both.
+- **Keep indexing and exploration local.** The runtime runs in a separate network namespace and uses SQLite. Installation requires network access.
+- **Use a skill or MCP.** Install the [skill](install-kit/examples/SKILL.md) to call the local CLI with no MCP registration, or register the [MCP server](#optional-mcp-registration) for native tool calls. Both access the same code graph.
 
 ## What this project adds
 
-- A local wrapper that starts SpannerCG with a separate network namespace and a dedicated configuration directory.
-- Clojure analysis via clj-kondo for `.clj`, `.cljs`, `.cljc`, `.cljn`, and `.cljd`, including symbol definitions and references.
-- EDN indexing and bidirectional exploration between EDN references and Clojure definitions. Namespaced keyword occurrences can also be explored together.
-- An exploration scope option for the CLI and MCP, installation and uninstallation scripts, and example agent instructions.
+The extension uses clj-kondo to index `.clj`, `.cljs`, `.cljc`, `.cljn`, `.cljd`, and `.edn` files. It adds bidirectional reference exploration and the `all`, `both`, `edn`, and `clj` scopes while retaining SpannerCG's existing parsers, graph engine, SQLite storage, and MCP server. See the [analysis limitations](#limitations-and-precautions) for dialect-specific and interop constraints.
 
-SpannerCG's existing parsers, graph engine, SQLite storage, and MCP server are reused. The installer fetches the upstream source, checks and applies the [included patch](install-kit/spannercg-local.patch), builds the result, and runs the relevant tests. The full upstream source and dependencies are not bundled.
+The installer fetches upstream source, checks and applies the [included patch](install-kit/spannercg-local.patch), builds the result, and runs the relevant tests. The full upstream source and dependencies are not bundled.
 
 ## Installation
 
@@ -71,6 +75,14 @@ The example assumes that the namespace and function are on separate lines. The f
 
 ## Use with Codex or Claude Code
 
+The skill prepares and updates the index and can invoke `explore` directly through the shell. If using MCP without the skill, prepare the project index with the `index` and `sync` commands above before calling the MCP tool.
+
+### Skill and agent instructions
+
+The shared [agent instruction example](install-kit/examples/AGENTS.md) applies to both Codex and Claude Code. Append its contents to the appropriate global `~/.codex/AGENTS.md` or `~/.claude/CLAUDE.md` after checking existing instructions for conflicts. These are examples: the installer does **not** change existing instruction files automatically. For Codex, copy [install-kit/examples/SKILL.md](install-kit/examples/SKILL.md) to `~/.agents/skills/spannercg-local/SKILL.md`; for Claude Code, copy it to `~/.claude/skills/spannercg-local/SKILL.md`. Replace `__WRAPPER__` in each copy with the actual absolute wrapper path. Inspect any existing skill with the same name before overwriting it. Restart the agent to load the skill and instructions. If MCP is also registered, verify that its tools are available.
+
+### Optional MCP registration
+
 Replace `USER` and the installation path with your own values. Add the following to Codex's `~/.codex/config.toml`, replacing the example with the actual absolute path. If a server with this name already exists, inspect it instead of adding a duplicate.
 
 ```toml
@@ -84,8 +96,6 @@ Register the same absolute path in Claude Code's user configuration:
 ```bash
 claude mcp add --scope user spannercg-local -- /home/USER/.local/share/spannercg-local/spannercg-local serve --mcp
 ```
-
-The shared [agent instruction example](install-kit/examples/AGENTS.md) applies to both Codex and Claude Code. Append its contents to the appropriate global `~/.codex/AGENTS.md` or `~/.claude/CLAUDE.md` after checking existing instructions for conflicts. These are examples: the installer does **not** change existing instruction files automatically. For Codex, copy [install-kit/examples/SKILL.md](install-kit/examples/SKILL.md) to `~/.agents/skills/spannercg-local/SKILL.md`; for Claude Code, copy it to `~/.claude/skills/spannercg-local/SKILL.md`. Replace `__WRAPPER__` in each copy with the actual absolute wrapper path. Inspect any existing skill with the same name before overwriting it. Restart the agent after changing MCP configuration and verify that its tools are available.
 
 ## Limitations and precautions
 

@@ -5,7 +5,7 @@ description: ローカル SQLite のコードグラフを作成・更新し、Cl
 
 # ローカル SpannerCG
 
-ラッパー `__WRAPPER__` と MCP サーバー `spannercg-local` を使用する。
+ラッパー `__WRAPPER__` を使用する。MCP サーバー `spannercg-local` の登録は任意である。
 
 ## 索引の準備
 
@@ -15,14 +15,20 @@ description: ローカル SQLite のコードグラフを作成・更新し、Cl
 
 ## 探索
 
-質問や関連するシンボルと、対象の絶対パスを `projectPath` として `spannercg_explore` に渡す。質問に応じて探索範囲を指定する。
+MCP の `spannercg_explore` が利用できる場合は、質問や関連するシンボルと対象の絶対パスを `projectPath` として渡す。MCP が未登録の場合は、ラッパーを使って同等の CLI コマンドを実行する。
+
+```bash
+"__WRAPPER__" explore "質問またはシンボル" --scope all -p /absolute/path/to/repo
+```
+
+質問に応じて探索範囲を指定する。
 
 - `all` — EDN を含む全対応言語（既定）。
 - `both` — Clojure 系ソースと EDN。
 - `edn` — EDN のみ。
 - `clj` — Clojure 系ソースのみ。
 
-CLI 操作にはローカルラッパーを使う。索引・ラッパー・MCP が失敗した場合は原因を伝え、通常の検索と読解を使用する。問い合わせはローカルサーバーに限定する。
+MCP が失敗した場合はローカル CLI を試す。索引やラッパーが失敗した場合は原因を伝え、通常の検索と読解を使用する。問い合わせはローカルに限定する。
 
 ## 対応範囲
 

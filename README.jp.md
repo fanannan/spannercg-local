@@ -2,15 +2,20 @@
 
 [English](README.md)
 
-[SpannerCG](https://github.com/cloudspannerecosystem/spannercg) を Linux 上でローカル利用するための独立した拡張キットです。 Codex や Claude Code などのコーディングエージェントから利用できます。データベースにSQLiteを使い、Clojure 系・EDN の解析機能を追加してあります。
+**Codex や Claude Code で、Clojure 系・EDN を含むコードベースをローカルのコードグラフから探索できます。Cloud サービスや MCP の登録は不要です。**
+
+SpannerCG Local は [SpannerCG](https://github.com/cloudspannerecosystem/spannercg) を Linux 上でローカル利用するための独立した拡張キットです。リポジトリ内の定義と関係を SQLite に索引化し、コーディングエージェントが関連ソースとともに呼び出し元・参照・変更の影響範囲を調査できます。
+
+- **ファイルをまたぐ関係を探す。** 関数がどこから呼ばれ、何を呼び出し、変更するとどこに影響しそうかを、リポジトリ全体の検索を繰り返さずに調べられます。
+- **Clojure と EDN を一緒に探索する。** EDN の設定に書かれたハンドラから Clojure の定義を探したり、定義を参照する EDN を逆に探したりできます。名前空間付きキーワードの出現箇所も探索できます。
+- **索引と探索をローカルで完結させる。** 実行環境はネットワーク名前空間を分離し、SQLite を使用します。インストール時にはネットワークへのアクセスが必要です。
+- **スキルでも MCP でも利用できる。** [スキル](install-kit/examples/SKILL.jp.md) を導入して CLI から使う方法（MCP 登録不要）と、[MCP サーバー](#mcp-登録任意) を登録してツールを直接呼び出す方法があります。どちらも同じコードグラフを利用します。
 
 ## 追加した機能
 
-- 外部へのネットワークを行わない設定で SpannerCG を起動するラッパー。
-- clj-kondo による `.clj`、`.cljs`、`.cljc`、`.cljn`、`.cljd` の定義・参照の解析。
-- EDN の索引化と、EDN 内の参照・Clojure の定義間の双方向探索。名前空間付きキーワードの関連探索。
+clj-kondo を利用して `.clj`、`.cljs`、`.cljc`、`.cljn`、`.cljd`、`.edn` を索引化し、双方向の参照探索と `all`、`both`、`edn`、`clj` の探索範囲指定を追加しました。SpannerCG 本来の解析器、グラフ処理、SQLite ストレージ、MCP サーバーも利用できます。方言固有の構文と相互運用に関する制約は[制約・注意事項](#制約注意事項)を参照してください。
 
-既存の SpannerCG の解析器、グラフ処理、SQLite ストレージ、MCP サーバーを利用します。インストーラーは上流ソースを取得し、[同梱の差分](install-kit/spannercg-local.patch)を検査・適用してビルドし、関連テストを実行します。上流本体の全ソースや依存物は同梱していません。
+インストーラーは上流ソースを取得し、[同梱の差分](install-kit/spannercg-local.patch)を検査・適用してビルドし、関連テストを実行します。上流本体の全ソースや依存物は同梱していません。
 
 ## インストール
 
@@ -70,6 +75,14 @@ app/handler (config.edn:1) --references--> handler (app.clj:2)
 
 ## Codex・Claude Code との連携
 
+スキルは索引の準備・更新を行い、シェルから `explore` を実行できます。スキルなしで MCP のみを使う場合は、上記の `index` と `sync` で対象の索引を準備してから MCP ツールを呼び出してください。
+
+### スキルとエージェント指示
+
+[共通の指示例](install-kit/examples/AGENTS.jp.md) を Codex のグローバル `~/.codex/AGENTS.md` または Claude Code のグローバル `~/.claude/CLAUDE.md` に既存内容と矛盾しないよう追記します。これらはサンプルであり、インストーラーは既存の指示を自動変更しません。Codex 用は [install-kit/examples/SKILL.jp.md](install-kit/examples/SKILL.jp.md) を `~/.agents/skills/spannercg-local/SKILL.md`、Claude Code 用は `~/.claude/skills/spannercg-local/SKILL.md` にコピーし、各ファイルの `__WRAPPER__` を実際のラッパーの絶対パスに置き換えてください。既存の同名スキルを上書きする前に内容を確認してください。エージェントを再起動してスキルと指示を読み込ませます。MCP も登録した場合は利用可能なツールを確認します。
+
+### MCP 登録（任意）
+
 `USER` とインストール先は実際の環境に合わせて置き換えてください。Codex の `~/.codex/config.toml` に、実際の絶対パスへ変更した設定を追加します。既存の同名設定がある場合は重複させず内容を確認します。
 
 ```toml
@@ -83,8 +96,6 @@ Claude Code は、同じ絶対パスでユーザー設定に登録します。
 ```bash
 claude mcp add --scope user spannercg-local -- /home/USER/.local/share/spannercg-local/spannercg-local serve --mcp
 ```
-
-[共通の指示例](install-kit/examples/AGENTS.jp.md) を Codex のグローバル `~/.codex/AGENTS.md` または Claude Code のグローバル `~/.claude/CLAUDE.md` に既存内容と矛盾しないよう追記します。これらはサンプルであり、インストーラーは既存の指示を自動変更しません。Codex 用は [install-kit/examples/SKILL.jp.md](install-kit/examples/SKILL.jp.md) を `~/.agents/skills/spannercg-local/SKILL.md`、Claude Code 用は `~/.claude/skills/spannercg-local/SKILL.md` にコピーし、各ファイルの `__WRAPPER__` を実際のラッパーの絶対パスに置き換えてください。既存の同名スキルを上書きする前に内容を確認してください。MCP 設定変更後はエージェントを再起動し、利用可能なツールを確認します。
 
 ## 制約・注意事項
 

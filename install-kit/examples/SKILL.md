@@ -5,7 +5,7 @@ description: Build and update a local SQLite code graph for investigations of de
 
 # Local SpannerCG
 
-Use the `__WRAPPER__` wrapper and the `spannercg-local` MCP server.
+Use the `__WRAPPER__` wrapper. The `spannercg-local` MCP server is optional.
 
 ## Prepare the index
 
@@ -15,14 +15,20 @@ When a repository is unindexed, run `index <absolute-path>` through the wrapper.
 
 ## Explore
 
-Use `spannercg_explore` with the question or relevant symbols and the absolute target path as `projectPath`. Choose the scope according to the question:
+If the `spannercg_explore` MCP tool is available, pass the question or relevant symbols and the absolute target path as `projectPath`. Otherwise run the equivalent CLI command through the wrapper:
+
+```bash
+"__WRAPPER__" explore "question or symbols" --scope all -p /absolute/path/to/repo
+```
+
+Choose the scope according to the question:
 
 - `all`: All supported languages, including EDN (default).
 - `both`: Clojure-family source and EDN.
 - `edn`: EDN only.
 - `clj`: Clojure-family source only.
 
-Prefer the local wrapper for CLI operations. If the index, wrapper, or MCP server fails, report the cause and use ordinary search and source reading. Keep queries on the local server.
+If the MCP tool fails, try the local CLI. If the index or wrapper fails, report the cause and use ordinary search and source reading. Keep queries local.
 
 ## Coverage
 
