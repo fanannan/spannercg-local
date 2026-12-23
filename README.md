@@ -4,7 +4,7 @@
 
 **Explore your codebase with Codex or Claude Code using a local code graph, including Clojure-family code and EDN. No cloud service or MCP registration is required.**
 
-SpannerCG Local is an independent extension of [SpannerCG](https://github.com/cloudspannerecosystem/spannercg) for Linux. It indexes definitions and relationships in your repository using SQLite, so a coding agent can investigate callers, references, and change impact together with the relevant source code.
+SpannerCG Local is an independent extension of [SpannerCG](https://github.com/cloudspannerecosystem/spannercg) for Linux. It retains SpannerCG’s powerful code graph capabilities while running entirely locally on SQLite, without Google Cloud Spanner. It indexes definitions and relationships in your repository, so a coding agent can investigate callers, references, and change impact together with the relevant source code.
 
 - **Find relationships across files.** Trace how a function is used, what it calls, and what may be affected by a change, without repeatedly searching the entire repository.
 - **Explore Clojure and EDN together.** Follow a handler reference in an EDN configuration to its Clojure definition, or find the EDN files that refer to a definition. Explore namespaced keyword occurrences across both.
