@@ -1,0 +1,21 @@
+# Keep this repository's distribution files separate from installed runtimes,
+# local settings, test artifacts, and development backups.
+/*
+/reservation/
+!/.gitignore
+!/README.md
+!/README.jp.md
+!/LICENSE
+!/install-kit/
+/install-kit/*
+!/install-kit/UPSTREAM-LICENSE
+!/install-kit/install.sh
+!/install-kit/uninstall.sh
+!/install-kit/spannercg-local
+!/install-kit/spannercg-local.patch
+!/install-kit/examples/
+/install-kit/examples/*
+!/install-kit/examples/AGENTS.md
+!/install-kit/examples/AGENTS.jp.md
+!/install-kit/examples/SKILL.md
+!/install-kit/examples/SKILL.jp.md

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd -- "$(dirname -- "$0")" && pwd -P)
+IFS= read -r node < "$root/node-path"
+[ -x "$node" ] || { printf 'Installed Node.js executable is unavailable: %s\n' "$node" >&2; exit 1; }
+if [ ! -r "$root/clj-kondo-path" ]; then printf 'clj-kondo path file is missing: %s/clj-kondo-path; run installation again.\n' "$root" >&2; exit 1; fi
+IFS= read -r clj_kondo < "$root/clj-kondo-path"
+[ -x "$clj_kondo" ] || { printf 'Configured clj-kondo is unavailable: %s; update %s/clj-kondo-path.\n' "$clj_kondo" "$root" >&2; exit 1; }
+if [ ! -r "$root/bwrap-path" ]; then printf 'bubblewrap path file is missing: %s/bwrap-path; run installation again.\n' "$root" >&2; exit 1; fi
+IFS= read -r bwrap_path < "$root/bwrap-path"
+if [[ "$bwrap_path" != /* ]] || [ ! -x "$bwrap_path" ]; then printf 'Configured bubblewrap is unavailable: %s; update %s/bwrap-path.\n' "$bwrap_path" "$root" >&2; exit 1; fi
+if [ "$#" -eq 0 ]; then printf 'Usage: spannercg-local {index|sync|query|explore|callers|callees|impact|status|serve} [arguments...]\n' >&2; exit 2; fi
+case "$1" in index|sync|query|explore|callers|callees|impact|status|serve) ;; *) printf 'Unsupported local command: %s\n' "$1" >&2; exit 2;; esac
+exec "$bwrap_path" --die-with-parent --unshare-net --bind / / --dev /dev --proc /proc \
+  /usr/bin/env -i HOME="$root/home" XDG_CONFIG_HOME="$root/home/.config" \
+  PATH="$(dirname -- "$node"):/usr/bin:/bin" LANG=C.UTF-8 DO_NOT_TRACK=1 \
+  SPANNERCG_NO_UPDATE_CHECK=1 SPANNERCG_NO_DAEMON=1 SPANNERCG_CLJ_KONDO="$clj_kondo" \
+  "$node" "$root/source/dist/bin/codegraph.js" "$@"

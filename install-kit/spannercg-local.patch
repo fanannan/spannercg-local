@@ -1,0 +1,797 @@
+diff --git a/__tests__/mcp-unindexed.test.ts b/__tests__/mcp-unindexed.test.ts
+index cfe49d2..8ddac1f 100644
+--- a/__tests__/mcp-unindexed.test.ts
++++ b/__tests__/mcp-unindexed.test.ts
+@@ -131,6 +131,8 @@ describe('No-root-index session policy', () => {
+     expect(instructions).toMatch(/projectPath/);
+     expect(instructions).toMatch(/spannercg_explore/);
+     expect(instructions).toMatch(/spannercg index/);
++    expect(instructions).not.toMatch(/never run.*index/i);
++    expect(instructions).toMatch(/local wrapper/i);
+     // ...but it is NOT the full single-project playbook (that's sent only when
+     // the root itself is indexed — keeps the common case tight).
+     expect(instructions).not.toMatch(/## How to query/);
+@@ -217,6 +219,8 @@ describe('No-error policy on expected conditions', () => {
+     expect(res.content[0]!.text).toMatch(/isn't indexed/);
+     expect(res.content[0]!.text).toMatch(/spannercg index/);
+     expect(res.content[0]!.text).toMatch(/built-in tools/);
++    expect(res.content[0]!.text).not.toMatch(/don.t call spannercg.*again/i);
++    expect(res.content[0]!.text).toMatch(/local wrapper/i);
+   });
+ 
+   it('no-default-project (working-directory detection miss) is SUCCESS-shaped guidance', async () => {
+diff --git a/src/bin/codegraph.ts b/src/bin/codegraph.ts
+index 3f46a3c..ac22667 100644
+--- a/src/bin/codegraph.ts
++++ b/src/bin/codegraph.ts
+@@ -2298,11 +2298,13 @@ program
+   .description('Explore an area: relevant symbols\' source + call paths in one shot (same output as the spannercg_explore MCP tool)')
+   .option('-p, --path <path>', 'Project path')
+   .option('--repo <name>', 'Explore ANOTHER repo indexed on the shared instance instead of the local project (e.g. --repo intellij). Same resolution + output as the MCP tool\'s repo argument.')
++  .option('--scope <scope>', 'Exploration scope: all, both, edn, clj')
+   .option('--max-files <number>', 'Maximum number of files to include source from')
+   .option('--no-daemon', 'Serve this call in-process instead of through the shared background helper')
+-  .action(async (queryParts: string[], options: { path?: string; repo?: string; maxFiles?: string; daemon?: boolean }) => {
++  .action(async (queryParts: string[], options: { path?: string; repo?: string; maxFiles?: string; daemon?: boolean; scope?: string }) => {
+     const projectPath = resolveProjectPath(options.path);
+     const args: Record<string, unknown> = { query: queryParts.join(' ') };
++    if (options.scope) args.scope = options.scope;
+     if (options.repo) args.repo = options.repo;
+     if (options.maxFiles) args.maxFiles = parseInt(options.maxFiles, 10);
+ 
+diff --git a/src/db/queries.ts b/src/db/queries.ts
+index 2429130..bd58898 100644
+--- a/src/db/queries.ts
++++ b/src/db/queries.ts
+@@ -129,6 +129,8 @@ interface UnresolvedRefRow {
+  * refs against newly-added node names.
+  */
+ function referenceNameTail(referenceName: string): string {
++  const clojure = referenceName.match(/^(.*)#(?:clj|cljs|cljn|cljd)(?:::(.*))?$/);
++  if (clojure) return clojure[2] ?? clojure[1]!;
+   const idx = Math.max(referenceName.lastIndexOf('.'), referenceName.lastIndexOf(':'));
+   return idx >= 0 ? referenceName.slice(idx + 1) : referenceName;
+ }
+diff --git a/src/extraction/extraction-version.ts b/src/extraction/extraction-version.ts
+index 52459f7..b312282 100644
+--- a/src/extraction/extraction-version.ts
++++ b/src/extraction/extraction-version.ts
+@@ -29,4 +29,4 @@
+  * turns the re-index hint into noise — keep it honest (see CLAUDE.md, "Honesty
+  * in the product is load-bearing").
+  */
+-export const EXTRACTION_VERSION = 25;
++export const EXTRACTION_VERSION = 27;
+diff --git a/src/extraction/grammars.ts b/src/extraction/grammars.ts
+index d6cb9e4..dced470 100644
+--- a/src/extraction/grammars.ts
++++ b/src/extraction/grammars.ts
+@@ -19,7 +19,7 @@ import * as fsp from 'fs/promises';
+ import { Parser, Language as WasmLanguage } from 'web-tree-sitter';
+ import { Language } from '../types';
+ 
+-export type GrammarLanguage = Exclude<Language, 'svelte' | 'vue' | 'astro' | 'liquid' | 'razor' | 'yaml' | 'twig' | 'xml' | 'properties' | 'unknown'>;
++export type GrammarLanguage = Exclude<Language, 'clojure' | 'svelte' | 'vue' | 'astro' | 'liquid' | 'razor' | 'yaml' | 'twig' | 'xml' | 'properties' | 'unknown'>;
+ 
+ /**
+  * WASM filename map — maps each language to its .wasm grammar file
+@@ -82,6 +82,12 @@ export const EXTENSION_MAP: Record<string, Language> = {
+   '.jsx': 'jsx',
+   '.py': 'python',
+   '.pyw': 'python',
++  '.clj': 'clojure',
++  '.cljs': 'clojure',
++  '.cljc': 'clojure',
++  '.cljn': 'clojure',
++  '.cljd': 'clojure',
++  '.edn': 'clojure',
+   '.go': 'go',
+   '.rs': 'rust',
+   '.java': 'java',
+@@ -535,6 +541,7 @@ function looksLikeObjc(source: string): boolean {
+  * Returns true if the grammar exists, even if not yet loaded.
+  */
+ export function isLanguageSupported(language: Language): boolean {
++  if (language === 'clojure') return true;
+   if (language === 'svelte') return true; // custom extractor (script block delegation)
+   if (language === 'vue') return true; // custom extractor (script block delegation)
+   if (language === 'astro') return true; // custom extractor (frontmatter/script block delegation)
+@@ -552,6 +559,7 @@ export function isLanguageSupported(language: Language): boolean {
+  * Check if a grammar has been loaded and is ready for parsing.
+  */
+ export function isGrammarLoaded(language: Language): boolean {
++  if (language === 'clojure') return true;
+   if (language === 'svelte' || language === 'vue' || language === 'astro' || language === 'liquid' || language === 'razor') return true;
+   if (language === 'yaml' || language === 'twig') return true; // no WASM grammar needed
+   if (language === 'xml' || language === 'properties') return true; // no WASM grammar needed
+@@ -575,7 +583,7 @@ export function isFileLevelOnlyLanguage(language: Language): boolean {
+  * Get all supported languages (those with grammar definitions).
+  */
+ export function getSupportedLanguages(): Language[] {
+-  return [...(Object.keys(WASM_GRAMMAR_FILES) as GrammarLanguage[]), 'svelte', 'vue', 'astro', 'liquid'];
++  return [...(Object.keys(WASM_GRAMMAR_FILES) as GrammarLanguage[]), 'clojure', 'svelte', 'vue', 'astro', 'liquid'];
+ }
+ 
+ /**
+@@ -627,6 +635,7 @@ export function getLanguageDisplayName(language: Language): string {
+     tsx: 'TypeScript (TSX)',
+     jsx: 'JavaScript (JSX)',
+     python: 'Python',
++    clojure: 'Clojure',
+     go: 'Go',
+     rust: 'Rust',
+     r: 'R',
+diff --git a/src/extraction/index.ts b/src/extraction/index.ts
+index 9e5d7ed..9d00e4c 100644
+--- a/src/extraction/index.ts
++++ b/src/extraction/index.ts
+@@ -1712,8 +1712,8 @@ export class ExtractionOrchestrator {
+      */
+     const parseFile = (filePath: string, content: string): Promise<ExtractionResult> => {
+       const language = detectLanguage(filePath, content, overrides);
+-      if (!pool) return Promise.resolve(extractFromSource(filePath, content, language, frameworkNames));
+-      return pool.requestParse({ filePath, content, language, frameworkNames });
++      if (!pool) return Promise.resolve(extractFromSource(filePath, content, language, frameworkNames, this.rootDir));
++      return pool.requestParse({ filePath, content, language, frameworkNames, projectRoot: this.rootDir });
+     };
+ 
+     // --- Bounded rolling-window dispatch, ordered commit ---
+@@ -2096,6 +2096,7 @@ export class ExtractionOrchestrator {
+         for (const errEntry of stillFailing) {
+           const filePath = errEntry.filePath!;
+           if (signal?.aborted) break;
++          if (detectLanguage(filePath, undefined, overrides) === 'clojure') continue;
+ 
+           let fullContent: string;
+           try {
+@@ -2141,7 +2142,8 @@ export class ExtractionOrchestrator {
+     if (pool) await pool.destroy();
+ 
+     return {
+-      success: filesIndexed > 0 || errors.filter((e) => e.severity === 'error').length === 0,
++      success: (filesIndexed > 0 || errors.every(e => e.severity !== 'error')) &&
++        !errors.some(e => e.severity === 'error' && e.filePath && detectLanguage(e.filePath, undefined, overrides) === 'clojure'),
+       filesIndexed,
+       filesSkipped,
+       filesErrored,
+@@ -2318,7 +2320,7 @@ export class ExtractionOrchestrator {
+     // otherwise detect on the spot so single-file re-index paths still emit
+     // route nodes / middleware / etc.
+     const frameworkNames = this.ensureDetectedFrameworks();
+-    const result = extractFromSource(relativePath, content, language, frameworkNames);
++    const result = extractFromSource(relativePath, content, language, frameworkNames, this.rootDir);
+ 
+     // Store in database
+     if (result.nodes.length > 0 || result.errors.length === 0) {
+@@ -2415,7 +2417,7 @@ export class ExtractionOrchestrator {
+ 
+     // Check if file already exists and hasn't changed
+     const existingFile = this.queries.getFileByPath(filePath);
+-    if (existingFile && existingFile.contentHash === contentHash) {
++    if (existingFile && existingFile.contentHash === contentHash && language !== 'clojure') {
+       return; // No changes
+     }
+ 
+@@ -2842,6 +2844,10 @@ export class ExtractionOrchestrator {
+       });
+ 
+       const result = await this.indexFile(filePath);
++      if (detectLanguage(filePath, undefined, loadExtensionOverrides(this.rootDir)) === 'clojure') {
++        const error = result.errors.find(item => item.severity === 'error');
++        if (error) throw new Error(`Clojure indexing failed for ${filePath}: ${error.message}. Fix the source or clj-kondo configuration and retry sync.`);
++      }
+       nodesUpdated += result.nodes.length;
+     }
+ 
+diff --git a/src/extraction/parse-pool.ts b/src/extraction/parse-pool.ts
+index c94eca3..dbaab5c 100644
+--- a/src/extraction/parse-pool.ts
++++ b/src/extraction/parse-pool.ts
+@@ -57,6 +57,7 @@ export interface ParsePoolWorker {
+ export interface ParseTask {
+   filePath: string;
+   content: string;
++  projectRoot?: string;
+   language: Language;
+   frameworkNames?: string[];
+ }
+@@ -361,6 +362,7 @@ export class ParseWorkerPool {
+       id: job.id,
+       filePath: job.task.filePath,
+       content: job.task.content,
++      projectRoot: job.task.projectRoot,
+       frameworkNames: job.task.frameworkNames,
+       language: job.task.language,
+     });
+diff --git a/src/extraction/parse-worker.ts b/src/extraction/parse-worker.ts
+index 83b54d7..e8b65de 100644
+--- a/src/extraction/parse-worker.ts
++++ b/src/extraction/parse-worker.ts
+@@ -74,7 +74,7 @@ import type { Language, ExtractionResult } from '../types';
+ const PARSER_RESET_INTERVAL = 5000;
+ const parseCounts = new Map<Language, number>();
+ 
+-parentPort!.on('message', async (msg: { type: string; id?: number; filePath?: string; content?: string; languages?: Language[]; frameworkNames?: string[]; language?: Language; grammarBuffers?: Record<string, Uint8Array> }) => {
++parentPort!.on('message', async (msg: { type: string; id?: number; filePath?: string; content?: string; projectRoot?: string; languages?: Language[]; frameworkNames?: string[]; language?: Language; grammarBuffers?: Record<string, Uint8Array> }) => {
+   if (msg.type === 'load-grammars') {
+     // Grammar WASM bytes pre-read by the main thread (when provided) make this
+     // a memory load instead of a per-spawn disk read — see issue #1231.
+@@ -120,7 +120,7 @@ parentPort!.on('message', async (msg: { type: string; id?: number; filePath?: st
+           };
+         }
+       }
+-      result ??= extractFromSource(filePath!, content!, language, frameworkNames);
++      result ??= extractFromSource(filePath!, content!, language, frameworkNames, msg.projectRoot);
+ 
+       // Periodic parser reset to reclaim WASM heap memory
+       const count = (parseCounts.get(language) ?? 0) + 1;
+diff --git a/src/extraction/tree-sitter.ts b/src/extraction/tree-sitter.ts
+index 406f7e2..227da9e 100644
+--- a/src/extraction/tree-sitter.ts
++++ b/src/extraction/tree-sitter.ts
+@@ -38,6 +38,7 @@ import { DfmExtractor } from './dfm-extractor';
+ import { VueExtractor } from './vue-extractor';
+ import { MyBatisExtractor } from './mybatis-extractor';
+ import { CfmlExtractor } from './cfml-extractor';
++import { extractClojure } from './clojure-extractor';
+ import { tryKernelExtract, takeDeferredPreParse } from './kernel';
+ import {
+   getAllFrameworkResolvers,
+@@ -6670,7 +6671,8 @@ export function extractFromSource(
+   filePath: string,
+   source: string,
+   language?: Language,
+-  frameworkNames?: string[]
++  frameworkNames?: string[],
++  projectRoot?: string
+ ): ExtractionResult {
+   const detectedLanguage = language || detectLanguage(filePath, source);
+   const fileExtension = path.extname(filePath).toLowerCase();
+@@ -6678,7 +6680,9 @@ export function extractFromSource(
+   let result: ExtractionResult;
+ 
+   // Use custom extractor for Svelte
+-  if (detectedLanguage === 'svelte') {
++  if (detectedLanguage === 'clojure') {
++    result = extractClojure({ filePath, source, projectRoot: projectRoot ?? process.cwd() });
++  } else if (detectedLanguage === 'svelte') {
+     const extractor = new SvelteExtractor(filePath, source);
+     result = extractor.extract();
+   } else if (detectedLanguage === 'vue') {
+diff --git a/src/mcp/server-instructions.ts b/src/mcp/server-instructions.ts
+index 729fb24..1047322 100644
+--- a/src/mcp/server-instructions.ts
++++ b/src/mcp/server-instructions.ts
+@@ -38,7 +38,7 @@ Use \`spannercg_explore\` BEFORE \`Read\` or \`Grep\` in onboarded repositories
+ 
+ ## Anti-patterns
+ 
+-- **Don't grep or Read first, and don't re-verify results with grep.** The graph comes from full AST/SCIP analysis; re-checking with grep is slower, less accurate, and wastes context. Use raw \`Read\`/\`Grep\` only for unindexed files (configs, docs) or details \`spannercg_explore\` omitted.
++- Use \`Read\`/\`Grep\` to verify consequential conclusions, inspect omitted details, and investigate unsupported languages or interop boundaries; graph resolution may be incomplete.
+ - **Don't reconstruct flows by hand** — pass both endpoints to \`spannercg_explore\`.
+ - **Check staleness banners after edits:**
+   - "⚠️ Some files referenced below were edited since the last index sync…" → \`Read\` only the listed files; still trust unflagged files.
+@@ -47,7 +47,7 @@ Use \`spannercg_explore\` BEFORE \`Read\` or \`Grep\` in onboarded repositories
+ 
+ ## Limitations
+ 
+-- If a tool reports a project isn't indexed (no \`spannercg.json\` or \`.spannercg/\`), stop calling spannercg for that project for the rest of the session and use built-in tools. Indexing is the user's decision — never run \`spannercg index\` yourself.
++- If a project is not indexed, follow the user's instructions or active skill. If local indexing is authorized, run \`spannercg index\` using the configured local wrapper, then retry; otherwise use built-in tools.
+ - Local index lags file writes by ~1s; without SCIP, cross-file resolution is best-effort. Use the compiler, tests, and linter for live correctness checks.
+ `;
+ 
+@@ -68,5 +68,5 @@ This server started outside an indexed root (no \`spannercg.json\` or \`.spanner
+ 
+ - **Another local project or monorepo package** with \`spannercg.json\` or \`.spannercg/\`: pass its path as \`projectPath\` to \`spannercg_explore\`.
+ - **Repositories served on your shared instance**: call \`spannercg_list_repos\`, or pass \`repo\` to \`spannercg_explore\`.
+-- **Unindexed projects**: use built-in tools (Read/Grep/Glob). Indexing is the user's decision — never run \`spannercg index\` yourself.
++- **Unindexed projects**: if authorized by the user's instructions or active skill, run \`spannercg index\` through the configured local wrapper and retry. Otherwise use built-in tools (Read/Grep/Glob).
+ `;
+diff --git a/src/mcp/tools.ts b/src/mcp/tools.ts
+index 9a8555e..dc18eb0 100644
+--- a/src/mcp/tools.ts
++++ b/src/mcp/tools.ts
+@@ -752,6 +752,7 @@ export const tools: ToolDefinition[] = [
+           type: 'string',
+           description: 'Symbol names, file names, or short code terms to explore (e.g., "AuthService loginUser session-manager", "GraphTraverser BFS impact traversal.ts"). For a flow question, name the symbols spanning the flow (e.g. "mutateElement renderScene"). A natural-language question works too — no prior spannercg_search needed.',
+         },
++        scope: { type: 'string', enum: ['all', 'both', 'edn', 'clj'], default: 'all', description: 'Restrict exploration to all languages, Clojure and EDN, EDN only, or Clojure code only.' },
+         maxFiles: {
+           type: 'number',
+           description: 'Maximum number of files to include source code from (default: 12)',
+@@ -1210,9 +1211,9 @@ export class ToolHandler {
+     if (!resolvedRoot) {
+       throw new NotIndexedError(
+         `The project at ${projectPath} isn't indexed with spannercg (no .spannercg/ directory found ` +
+-        'walking up from it), so spannercg cannot query it. Use your built-in tools (Read/Grep/Glob) ' +
+-        "for that codebase instead, and don't call spannercg for it again this session. " +
+-        "Indexing is the user's decision — they can run 'spannercg index' in that project to enable it."
++        'walking up from it), so spannercg cannot query it yet. If local indexing is authorized, ' +
++        "run 'spannercg index' through the configured local wrapper and retry. " +
++        'Otherwise use your built-in tools (Read/Grep/Glob).'
+       );
+     }
+ 
+@@ -3059,6 +3060,64 @@ export class ToolHandler {
+    * `getExploreOutputBudget` — see #185 for why a fixed 35k cap was a
+    * tax on small projects while earning its keep on large ones.
+    */
++  /** EDN とコードの参照を両方向に探索し、指定範囲外のノードを通過しない。 */
++  private async exploreClojureScope(cg: CodeGraph, src: SourceProvider, query: string, scope: string, maxFiles: number): Promise<string> {
++    const allowed = (n: Node) => scope === 'all' || (n.language === 'clojure' &&
++      (scope === 'both' || (scope === 'edn') === n.filePath.endsWith('.edn')));
++    const terms = [...new Set([query, ...query.split(/\s+/)])].slice(0, 16);
++    const seeds = new Map<string, Node>();
++    for (const term of terms) {
++      const matches = await cg.getNodesByName(term);
++      const hits = await cg.searchNodes(term, { limit: 60, ...(scope === 'all' ? {} : { languages: ['clojure'] }) });
++      for (const n of [...matches, ...hits.map(h => h.node)]) {
++        if (allowed(n) && seeds.size < 40) seeds.set(n.id, n);
++      }
++    }
++    if (!seeds.size) return '';
++    const nodes = new Map(seeds);
++    const relations = new Set<string>();
++    let frontier = [...seeds.values()];
++    for (let depth = 0; depth < 3 && frontier.length; depth++) {
++      const next: Node[] = [];
++      for (const n of frontier) {
++        const edges = [...await cg.getIncomingEdges(n.id), ...await cg.getOutgoingEdges(n.id)];
++        for (const edge of edges) {
++          const other = await cg.getNode(edge.source === n.id ? edge.target : edge.source);
++          if (!other || !allowed(other)) continue;
++          if (!nodes.has(other.id) && nodes.size < 100) { nodes.set(other.id, other); next.push(other); }
++          if (nodes.has(other.id) && edge.kind !== 'contains') {
++            const source = edge.source === n.id ? n : other;
++            const target = edge.target === n.id ? n : other;
++            relations.add(`${source.name} (${source.filePath}:${edge.line ?? source.startLine}) --${edge.kind}--> ${target.name} (${target.filePath}:${target.startLine})`);
++          }
++        }
++        if (n.qualifiedName.startsWith('edn-key:') && n.name.includes('/')) {
++          for (const other of await cg.getNodesByName(n.name)) {
++            if (!allowed(other) || other.qualifiedName !== n.qualifiedName || other.id === n.id) continue;
++            if (!nodes.has(other.id) && nodes.size < 100) { nodes.set(other.id, other); next.push(other); }
++            if (nodes.has(other.id)) relations.add(`${n.name} (${n.filePath}:${n.startLine}) --same keyword occurrence--> ${other.filePath}:${other.startLine}`);
++          }
++        }
++      }
++      frontier = next;
++    }
++    const lines = [`**Exploration (scope: ${scope}): ${query}**`, ...[...relations].slice(0, 100)];
++    const files = new Set<string>();
++    for (const n of nodes.values()) {
++      if (!files.has(n.filePath) && files.size >= maxFiles) continue;
++      files.add(n.filePath);
++      const body = await src.resolve(n.filePath);
++      if (!body.rangesTrustworthy || body.text === null) {
++        lines.push(`${n.filePath}:${n.startLine} (source unavailable or stale)`);
++        continue;
++      }
++      const snippet = body.text.split('\n').slice(n.startLine - 1, Math.min(n.endLine, n.startLine + 19));
++      lines.push(`\n**${n.filePath}:${n.startLine} — ${n.name}**`, ...snippet.map((line, i) => `${n.startLine + i}\t${line}`));
++      if (lines.join('\n').length > 30000) break;
++    }
++    return lines.join('\n');
++  }
++
+   private async handleExplore(args: Record<string, unknown>): Promise<ToolResult> {
+     const rawQuery = this.validateString(args.query, 'query');
+     if (typeof rawQuery !== 'string') return rawQuery;
+@@ -3072,6 +3131,15 @@ export class ToolHandler {
+     // it, so bodies come from local disk when checked out and from stored
+     // as-built content otherwise, with per-call memoisation.
+     const src = createSourceProvider(cg);
++    const scope = args.scope ?? 'all';
++    if (typeof scope !== 'string' || !['all', 'both', 'edn', 'clj'].includes(scope)) {
++      throw new Error('Invalid explore scope; use all, both, edn or clj.');
++    }
++    if (scope !== 'all') {
++      const scoped = await this.exploreClojureScope(cg, src, rawQuery, scope, clamp((args.maxFiles as number) || 12, 1, 20));
++      return this.textResult(scoped || `No relevant code found in scope ${scope}`);
++    }
++
+ 
+     // Stage overlap (remote serving): the flow builder takes ONLY the query —
+     // it does not read the subgraph — and stats feed only the output budget.
+@@ -3107,6 +3175,13 @@ export class ToolHandler {
+     const budget: ExploreOutputBudget = await statsPromise;
+     const maxFiles = clamp((args.maxFiles as number) || budget.defaultMaxFiles, 1, 20);
+ 
++    // Preserve the standard explorer for other languages. For relevant
++    // Clojure/EDN entries, include reference and keyword paths as well.
++    if ([...subgraph.nodes.values()].some(n => n.language === 'clojure')) {
++      const scoped = await this.exploreClojureScope(cg, src, rawQuery, 'all', clamp((args.maxFiles as number) || 12, 1, 20));
++      if (scoped) return this.textResult(scoped);
++    }
++
+     if (subgraph.nodes.size === 0) {
+       return this.textResult(`No relevant code found for "${query}"`);
+     }
+diff --git a/src/resolution/index.ts b/src/resolution/index.ts
+index 06ac3b5..bf1db8a 100644
+--- a/src/resolution/index.ts
++++ b/src/resolution/index.ts
+@@ -874,6 +874,7 @@ export class ReferenceResolver {
+    * Resolve a single reference
+    */
+   resolveOne(ref: UnresolvedRef): ResolvedRef | null {
++    if (ref.language === 'clojure') return matchReference(ref, this.context);
+     // Skip built-in/external references
+     if (this.isBuiltInOrExternal(ref)) {
+       return null;
+diff --git a/src/resolution/name-matcher.ts b/src/resolution/name-matcher.ts
+index c1f588a..c64d9c5 100644
+--- a/src/resolution/name-matcher.ts
++++ b/src/resolution/name-matcher.ts
+@@ -2347,6 +2347,12 @@ export function matchReference(
+   ref: UnresolvedRef,
+   context: ResolutionContext
+ ): ResolvedRef | null {
++  if (ref.language === 'clojure') {
++    const candidates = context.getNodesByQualifiedName(ref.referenceName)
++      .filter(node => node.language === 'clojure');
++    if (candidates.length !== 1) return null;
++    return { original: ref, targetNodeId: candidates[0]!.id, confidence: 0.95, resolvedBy: 'qualified-name' };
++  }
+   // Function-as-value refs (#756) resolve ONLY through the dedicated matcher —
+   // never the fuzzy/qualified fallthrough below (a wrong callback edge is
+   // worse than none).
+diff --git a/src/types.ts b/src/types.ts
+index 13d68a8..53b3fbe 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -89,6 +89,7 @@ export const LANGUAGES = [
+   'jsx',
+   'arkts',
+   'python',
++  'clojure',
+   'go',
+   'rust',
+   'java',
+diff --git a/src/extraction/clojure-extractor.ts b/src/extraction/clojure-extractor.ts
+new file mode 100644
+index 0000000..a8a28df
+--- /dev/null
++++ b/src/extraction/clojure-extractor.ts
+@@ -0,0 +1,134 @@
++/** clj-kondo の解析結果を SpannerCG の索引形式に変換する。 */
++import { spawnSync } from 'node:child_process';
++import * as path from 'node:path';
++import type { Edge, ExtractionError, ExtractionResult, Node, UnresolvedReference } from '../types';
++import { generateNodeId } from './tree-sitter-helpers';
++
++interface Input { filePath: string; source: string; projectRoot: string }
++interface Item {
++  name?: string; symbol?: string; ns?: string; from?: string; to?: string; lang?: string;
++  'from-var'?: string; 'defined-by'?: string; 'defined-by->lint-as'?: string; 'arglist-strs'?: string[];
++  row?: number; col?: number; 'end-row'?: number; 'end-col'?: number;
++  arity?: number; private?: boolean; doc?: string; type?: string; message?: string;
++}
++interface KondoOutput {
++  analysis?: { 'namespace-definitions'?: Item[]; 'namespace-usages'?: Item[]; 'var-definitions'?: Item[]; 'var-usages'?: Item[]; symbols?: Item[]; keywords?: Item[] };
++  findings?: Item[];
++}
++
++/** 入力ファイルを解析し、失敗時は既存索引を保護できるエラーを返す。 */
++export function extractClojure(input: Input): ExtractionResult {
++  const start = Date.now();
++  const variantByExtension: Record<string, string> = { '.clj': 'clj', '.cljs': 'cljs', '.cljn': 'cljn', '.cljd': 'cljd' };
++  const fallbackVariant = variantByExtension[path.extname(input.filePath)] ?? 'clj';
++  const result: ExtractionResult = { nodes: [], edges: [], unresolvedReferences: [], errors: [], durationMs: 0 };
++  const executable = process.env.SPANNERCG_CLJ_KONDO ?? 'clj-kondo';
++  const output = spawnSync(executable, [
++    '--lint', '-', '--filename', path.resolve(input.projectRoot, input.filePath), '--cache', 'false',
++    ...(['cljn', 'cljd'].includes(fallbackVariant) ? ['--lang', 'clj'] : []),
++    '--config', '{:output {:format :json :analysis {:arglists true :symbols true :keywords true}}}',
++  ], { cwd: input.projectRoot, input: input.source, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 60_000 });
++  const fail = (message: string): ExtractionResult => {
++    const error: ExtractionError = { message, filePath: input.filePath, severity: 'error', code: 'parse_error' };
++    return { ...result, errors: [error], durationMs: Date.now() - start };
++  };
++  if (output.error) return fail(`clj-kondo failed: ${output.error.message}`);
++  let parsed: KondoOutput;
++  try { parsed = JSON.parse(output.stdout) as KondoOutput; }
++  catch { return fail(`clj-kondo produced invalid JSON: ${output.stderr}`); }
++  if (!parsed.analysis || !Array.isArray(parsed.analysis['namespace-definitions']) || !Array.isArray(parsed.analysis['namespace-usages']) || !Array.isArray(parsed.analysis['var-definitions']) || !Array.isArray(parsed.analysis['var-usages'])) {
++    return fail(`clj-kondo did not return analysis: ${output.stderr}`);
++  }
++  const isEdn = path.extname(input.filePath) === '.edn';
++  const analysis = parsed.analysis;
++  if (!Array.isArray(analysis.symbols) || !Array.isArray(analysis.keywords)) return fail('clj-kondo did not return symbol and keyword analysis');
++  const syntax = parsed.findings?.find(finding => finding.type === 'syntax' || (isEdn && ['duplicate-map-key', 'missing-map-value'].includes(finding.type ?? '')));
++  if (syntax) return fail(`clj-kondo syntax error: ${syntax.message}`);
++  const fileId = `file:${input.filePath}`;
++  const file: Node = { id: fileId, kind: 'file', name: path.basename(input.filePath), qualifiedName: input.filePath,
++    filePath: input.filePath, language: 'clojure', startLine: 1, endLine: input.source.split('\n').length,
++    startColumn: 0, endColumn: 0, updatedAt: Date.now() };
++  result.nodes.push(file);
++  const nodeByName = new Map<string, Node>();
++  for (const item of parsed.analysis['namespace-definitions']) {
++    if (!item.name || !item.row || !item.col || !item['end-row'] || !item['end-col']) continue;
++    const variant = item.lang ?? fallbackVariant;
++    const key = `${item.name}#${variant}`;
++    const node: Node = { id: generateNodeId(input.filePath, 'namespace', `${item.name}#${variant}`, item.row),
++      kind: 'namespace', name: item.name, qualifiedName: key, filePath: input.filePath, language: 'clojure',
++      startLine: item.row, endLine: item['end-row'], startColumn: item.col - 1, endColumn: item['end-col'] - 1,
++      docstring: item.doc, updatedAt: Date.now() };
++    result.nodes.push(node);
++    result.edges.push({ source: fileId, target: node.id, kind: 'contains' });
++    nodeByName.set(key, node);
++  }
++  for (const item of parsed.analysis['var-definitions']) {
++    if (!item.name || !item.ns || !item.row || !item.col || !item['end-row'] || !item['end-col']) continue;
++    const variant = item.lang ?? fallbackVariant;
++    const key = `${item.ns}#${variant}::${item.name}`;
++    const definedBy = item['defined-by->lint-as'] ?? item['defined-by'];
++    const kind = definedBy?.endsWith('/defn') || definedBy?.endsWith('/defn-') || definedBy?.endsWith('/defmacro') ? 'function' : 'variable';
++    const node: Node = { id: generateNodeId(input.filePath, kind, `${item.name}#${variant}`, item.row),
++      kind, name: item.name, qualifiedName: key, filePath: input.filePath, language: 'clojure',
++      startLine: item.row, endLine: item['end-row'], startColumn: item.col - 1, endColumn: item['end-col'] - 1,
++      visibility: item.private ? 'private' : 'public', docstring: item.doc,
++      signature: item['arglist-strs']?.join(' '), updatedAt: Date.now() };
++    result.nodes.push(node);
++    const edge: Edge = { source: fileId, target: node.id, kind: 'contains' };
++    result.edges.push(edge);
++    nodeByName.set(key, node);
++  }
++  for (const usage of parsed.analysis['namespace-usages']) {
++    if (!usage.from || !usage.to || !usage.row || !usage.col) continue;
++    const variant = usage.lang ?? fallbackVariant;
++    const from = nodeByName.get(`${usage.from}#${variant}`);
++    if (!from) continue;
++    result.unresolvedReferences.push({ fromNodeId: from.id, referenceName: `${usage.to}#${variant}`,
++      referenceKind: 'imports', line: usage.row, column: usage.col - 1, filePath: input.filePath, language: 'clojure' });
++  }
++  for (const usage of parsed.analysis['var-usages']) {
++    if (!usage.name || !usage.from || !usage.to || !usage['from-var'] || !usage.row || !usage.col) continue;
++    const variant = usage.lang ?? fallbackVariant;
++    const from = nodeByName.get(`${usage.from}#${variant}::${usage['from-var']}`);
++    if (!from) continue;
++    const reference: UnresolvedReference = { fromNodeId: from.id, referenceName: `${usage.to}#${variant}::${usage.name}`,
++      referenceKind: usage.arity === undefined ? 'references' : 'calls', line: usage.row, column: usage.col - 1,
++      filePath: input.filePath, language: 'clojure' };
++    result.unresolvedReferences.push(reference);
++  }
++  // 名前空間付きキーワードは出現位置として保存する。定義とはみなさない。
++  for (const item of analysis.keywords) {
++    if (!item.name || !item.row || !item.col || (!isEdn && !item.ns)) continue;
++    const name = item.ns ? `:${item.ns}/${item.name}` : `:${item.name}`;
++    const id = generateNodeId(input.filePath, 'property', `${name}:${item.col}`, item.row);
++    result.nodes.push({ id, kind: 'property', name, qualifiedName: `edn-key:${name}`,
++      filePath: input.filePath, language: 'clojure', startLine: item.row,
++      endLine: item['end-row'] ?? item.row, startColumn: item.col - 1,
++      endColumn: (item['end-col'] ?? item.col) - 1, updatedAt: Date.now() });
++    const owner = result.nodes.find(n => n.kind === 'function' && n.startLine <= item.row! && n.endLine >= item.row!);
++    result.edges.push({ source: owner?.id ?? fileId, target: id, kind: 'contains' });
++  }
++  if (isEdn) {
++    for (const item of analysis.symbols) {
++      if (!item.symbol || !item.row || !item.col) continue;
++      const slash = item.symbol.indexOf('/');
++      if (slash <= 0 || slash === item.symbol.length - 1) continue;
++      const ns = item.symbol.slice(0, slash);
++      const name = item.symbol.slice(slash + 1);
++      const id = generateNodeId(input.filePath, 'variable', `${item.symbol}:${item.col}`, item.row);
++      result.nodes.push({ id, kind: 'variable', name: item.symbol, qualifiedName: `edn-symbol:${item.symbol}`,
++        filePath: input.filePath, language: 'clojure', startLine: item.row,
++        endLine: item['end-row'] ?? item.row, startColumn: item.col - 1,
++        endColumn: (item['end-col'] ?? item.col) - 1, updatedAt: Date.now() });
++      result.edges.push({ source: fileId, target: id, kind: 'contains' });
++      // 方言ごとの一致は参照候補。EDN のシンボルから実行を推定しない。
++      for (const variant of ['clj', 'cljs', 'cljn', 'cljd']) {
++        result.unresolvedReferences.push({ fromNodeId: id, referenceName: `${ns}#${variant}::${name}`,
++          referenceKind: 'references', line: item.row, column: item.col - 1,
++          filePath: input.filePath, language: 'clojure' });
++      }
++    }
++  }
++  result.durationMs = Date.now() - start;
++  return result;
++}
+diff --git a/__tests__/clojure-integration.test.ts b/__tests__/clojure-integration.test.ts
+new file mode 100644
+index 0000000..3a71c53
+--- /dev/null
++++ b/__tests__/clojure-integration.test.ts
+@@ -0,0 +1,201 @@
++import { describe, it, expect } from 'vitest';
++import * as fs from 'node:fs';
++import * as os from 'node:os';
++import * as path from 'node:path';
++import { CodeGraph } from '../src';
++import { ToolHandler } from '../src/mcp/tools';
++import { extractClojure } from '../src/extraction/clojure-extractor';
++
++describe('Clojure indexing', () => {
++  it('indexes EDN references and explores both directions with isolated scopes', async () => {
++    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spannercg-edn-'));
++    try {
++      fs.writeFileSync(path.join(dir, 'app.clj'), '(ns app)\n(defn handler [] :app/pool)\n');
++      fs.writeFileSync(path.join(dir, 'config.edn'), '{:handler app/handler :app/pool 10}');
++      const cg = await CodeGraph.init(dir, { silent: true });
++      const indexed = await cg.indexAll(); expect(indexed.errors).toEqual([]); expect(indexed.success).toBe(true);
++      const db = (cg as any).db.db;
++      expect(db.prepare("SELECT a.name AS source, b.name AS target FROM edges e JOIN nodes a ON a.id=e.source JOIN nodes b ON b.id=e.target WHERE e.kind='references' AND a.file_path='config.edn'").all()).toEqual([{ source: 'app/handler', target: 'handler' }]);
++      const handler = new ToolHandler(cg);
++      const explore = async (query: string, scope?: string) => (await handler.execute('spannercg_explore', { query, scope })).content[0]!.text;
++      for (const query of ['handler', 'config.edn']) {
++        const both = await explore(query, 'both');
++        expect(both).toContain('app.clj');
++        expect(both).toContain('config.edn');
++      }
++      expect(await explore('handler', 'edn')).not.toContain('app.clj');
++      expect(await explore('handler', 'clj')).not.toContain('config.edn');
++      expect(await explore('handler')).toContain('config.edn');
++      fs.writeFileSync(path.join(dir, 'config.edn'), '{:handler app/missing}');
++      await cg.sync();
++      expect(db.prepare("SELECT * FROM edges e JOIN nodes a ON a.id=e.source WHERE e.kind='references' AND a.file_path='config.edn'").all()).toHaveLength(0);
++      cg.destroy();
++    } finally {
++      fs.rmSync(dir, { recursive: true, force: true });
++    }
++  });
++
++  it('uses the configured clj-kondo executable outside the standard path', () => {
++    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spannercg-kondo-path-'));
++    const previous = process.env.SPANNERCG_CLJ_KONDO;
++    const previousMarker = process.env.CLJ_KONDO_TEST_MARKER;
++    const previousReal = process.env.REAL_CLJ_KONDO;
++    try {
++      const executable = path.join(dir, 'clj-kondo');
++      const marker = path.join(dir, 'invoked');
++      fs.writeFileSync(executable, '#!/bin/sh\nprintf yes > "$CLJ_KONDO_TEST_MARKER"\nexec "$REAL_CLJ_KONDO" "$@"\n', { mode: 0o755 });
++      process.env.SPANNERCG_CLJ_KONDO = executable;
++      process.env.CLJ_KONDO_TEST_MARKER = marker;
++      process.env.REAL_CLJ_KONDO = previous ?? 'clj-kondo';
++      const result = extractClojure({ projectRoot: dir, filePath: 'a.clj', source: '(ns a)\n(defn hello [] 1)\n' });
++      expect(result.errors).toEqual([]);
++      expect(fs.readFileSync(marker, 'utf8')).toBe('yes');
++      expect(result.nodes.some(node => node.name === 'hello')).toBe(true);
++    } finally {
++      if (previous === undefined) delete process.env.SPANNERCG_CLJ_KONDO; else process.env.SPANNERCG_CLJ_KONDO = previous;
++      if (previousMarker === undefined) delete process.env.CLJ_KONDO_TEST_MARKER; else process.env.CLJ_KONDO_TEST_MARKER = previousMarker;
++      if (previousReal === undefined) delete process.env.REAL_CLJ_KONDO; else process.env.REAL_CLJ_KONDO = previousReal;
++      fs.rmSync(dir, { recursive: true, force: true });
++    }
++  });
++
++  it('reports a missing configured clj-kondo executable', () => {
++    const previous = process.env.SPANNERCG_CLJ_KONDO;
++    try {
++      process.env.SPANNERCG_CLJ_KONDO = '/missing/spannercg-clj-kondo';
++      const result = extractClojure({ projectRoot: os.tmpdir(), filePath: 'a.clj', source: '(ns a)' });
++      expect(result.errors[0]?.message).toContain('/missing/spannercg-clj-kondo');
++    } finally {
++      if (previous === undefined) delete process.env.SPANNERCG_CLJ_KONDO; else process.env.SPANNERCG_CLJ_KONDO = previous;
++    }
++  });
++
++  it('indexes namespaced calls and refreshes changed source', async () => {
++    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spannercg-clojure-'));
++    try {
++      fs.writeFileSync(path.join(dir, 'a.clj'), '(ns alpha)\n(defn greet [x] x)\n');
++      fs.writeFileSync(path.join(dir, 'b.clj'), '(ns beta (:require [alpha :as a]))\n(defn run [] (a/greet 1))\n');
++      fs.writeFileSync(path.join(dir, 'c.clj'), '(ns gamma)\n(defn greet [x] x)\n');
++      const cg = await CodeGraph.init(dir, { silent: true });
++      await cg.indexAll();
++      const db = (cg as any).db.db;
++      const find = (sql: string) => db.prepare(sql).all();
++      expect(find("SELECT qualified_name FROM nodes WHERE name = 'greet' ORDER BY qualified_name")).toHaveLength(2);
++      const calls = find("SELECT a.qualified_name AS caller, b.qualified_name AS callee FROM edges e JOIN nodes a ON a.id=e.source JOIN nodes b ON b.id=e.target WHERE e.kind='calls' AND a.name='run'");
++      expect(calls).toEqual([{ caller: 'beta#clj::run', callee: 'alpha#clj::greet' }]);
++      const imports = find("SELECT a.name AS origin, b.name AS target FROM edges e JOIN nodes a ON a.id=e.source JOIN nodes b ON b.id=e.target WHERE e.kind='imports'");
++      expect(imports).toEqual([{ origin: 'beta', target: 'alpha' }]);
++      fs.writeFileSync(path.join(dir, 'b.clj'), '(ns beta)\n(defn broken [');
++      await expect(cg.sync()).rejects.toThrow('Clojure indexing failed');
++      expect(find("SELECT a.qualified_name AS caller, b.qualified_name AS callee FROM edges e JOIN nodes a ON a.id=e.source JOIN nodes b ON b.id=e.target WHERE e.kind='calls' AND a.name='run'")).toEqual(calls);
++      fs.writeFileSync(path.join(dir, 'b.clj'), '(ns beta (:require [gamma :as g]))\n(defn run [] (g/greet 1))\n');
++      await cg.sync();
++      expect(find("SELECT a.qualified_name AS caller, b.qualified_name AS callee FROM edges e JOIN nodes a ON a.id=e.source JOIN nodes b ON b.id=e.target WHERE e.kind='calls' AND a.name='run'")).toEqual([{ caller: 'beta#clj::run', callee: 'gamma#clj::greet' }]);
++      fs.unlinkSync(path.join(dir, 'c.clj'));
++      await cg.sync();
++      expect(find("SELECT * FROM edges WHERE kind='calls'")).toHaveLength(0);
++      fs.writeFileSync(path.join(dir, 'c.clj'), '(ns gamma)\n(defn greet [x] x)\n');
++      await cg.sync();
++      expect(find("SELECT a.qualified_name AS caller, b.qualified_name AS callee FROM edges e JOIN nodes a ON a.id=e.source JOIN nodes b ON b.id=e.target WHERE e.kind='calls' AND a.name='run'")).toEqual([{ caller: 'beta#clj::run', callee: 'gamma#clj::greet' }]);
++      cg.destroy();
++    } finally {
++      fs.rmSync(dir, { recursive: true, force: true });
++    }
++  });
++
++  it('indexes native files and resolves native namespaces without matching JVM definitions', async () => {
++    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spannercg-cljn-'));
++    try {
++      fs.writeFileSync(path.join(dir, 'lib.cljn'), '(ns native.lib)\n(defn greet [] 1)\n');
++      fs.writeFileSync(path.join(dir, 'app.cljn'), '(ns native.app (:require [native.lib :as lib]))\n(defn run [] (lib/greet))\n');
++      fs.writeFileSync(path.join(dir, 'lib.clj'), '(ns native.lib)\n(defn greet [] 2)\n');
++      const cg = await CodeGraph.init(dir, { silent: true });
++      const result = await cg.indexAll();
++      expect(result.success).toBe(true);
++      const db = (cg as any).db.db;
++      expect(db.prepare("SELECT a.qualified_name AS caller, b.qualified_name AS callee FROM edges e JOIN nodes a ON a.id=e.source JOIN nodes b ON b.id=e.target WHERE e.kind='calls' AND a.name='run'").all()).toEqual([
++        { caller: 'native.app#cljn::run', callee: 'native.lib#cljn::greet' },
++      ]);
++      fs.unlinkSync(path.join(dir, 'lib.cljn'));
++      await cg.sync();
++      fs.writeFileSync(path.join(dir, 'lib.cljn'), '(ns native.lib)\n(defn greet [] 1)\n');
++      await cg.sync();
++      expect(db.prepare("SELECT b.qualified_name AS callee FROM edges e JOIN nodes a ON a.id=e.source JOIN nodes b ON b.id=e.target WHERE e.kind='calls' AND a.name='run'").all()).toEqual([{ callee: 'native.lib#cljn::greet' }]);
++      cg.destroy();
++    } finally {
++      fs.rmSync(dir, { recursive: true, force: true });
++    }
++  });
++
++  it('indexes ClojureDart files and resolves Dart dialect definitions separately', async () => {
++    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spannercg-cljd-'));
++    try {
++      fs.writeFileSync(path.join(dir, 'lib.cljd'), '(ns native.lib)\n(defn greet [] 1)\n');
++      fs.writeFileSync(path.join(dir, 'app.cljd'), '(ns native.app (:require [native.lib :as lib]))\n(defn run [] (lib/greet))\n');
++      fs.writeFileSync(path.join(dir, 'lib.clj'), '(ns native.lib)\n(defn greet [] 2)\n');
++      const cg = await CodeGraph.init(dir, { silent: true });
++      const result = await cg.indexAll();
++      expect(result.success).toBe(true);
++      const db = (cg as any).db.db;
++      expect(db.prepare("SELECT a.qualified_name AS caller, b.qualified_name AS callee FROM edges e JOIN nodes a ON a.id=e.source JOIN nodes b ON b.id=e.target WHERE e.kind='calls' AND a.name='run'").all()).toEqual([
++        { caller: 'native.app#cljd::run', callee: 'native.lib#cljd::greet' },
++      ]);
++      cg.destroy();
++    } finally {
++      fs.rmSync(dir, { recursive: true, force: true });
++    }
++  });
++
++  it('indexes the distinct clj and cljs branches of a cljc source', async () => {
++    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spannercg-cljc-'));
++    try {
++      fs.writeFileSync(path.join(dir, 'a.cljc'), '(ns alpha)\n(defn greet [] #?(:clj 1 :cljs 2))\n(defn run [] (greet))\n');
++      const cg = await CodeGraph.init(dir, { silent: true });
++      await cg.indexAll();
++      const db = (cg as any).db.db;
++      const calls = db.prepare("SELECT a.qualified_name AS caller, b.qualified_name AS callee FROM edges e JOIN nodes a ON a.id=e.source JOIN nodes b ON b.id=e.target WHERE e.kind='calls' AND a.name='run' ORDER BY caller").all();
++      expect(calls).toEqual([
++        { caller: 'alpha#clj::run', callee: 'alpha#clj::greet' },
++        { caller: 'alpha#cljs::run', callee: 'alpha#cljs::greet' },
++      ]);
++      cg.destroy();
++    } finally {
++      fs.rmSync(dir, { recursive: true, force: true });
++    }
++  });
++
++  it('fails indexing when one Clojure file is malformed', async () => {
++    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spannercg-clojure-error-'));
++    try {
++      fs.writeFileSync(path.join(dir, 'good.clj'), '(ns good)\n(defn ok [] 1)\n');
++      fs.writeFileSync(path.join(dir, 'bad.clj'), '(ns bad)\n(defn broken [');
++      const cg = await CodeGraph.init(dir, { silent: true });
++      const result = await cg.indexAll();
++      expect(result.success).toBe(false);
++      expect(result.errors.some(error => error.filePath === 'bad.clj' && error.severity === 'error')).toBe(true);
++      cg.destroy();
++    } finally {
++      fs.rmSync(dir, { recursive: true, force: true });
++    }
++  });
++
++  it('applies the indexed project clj-kondo configuration', async () => {
++    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'spannercg-clojure-config-'));
++    try {
++      fs.mkdirSync(path.join(dir, '.clj-kondo'));
++      fs.writeFileSync(path.join(dir, '.clj-kondo', 'config.edn'), '{:lint-as {my.macros/defx clojure.core/defn}}');
++      fs.writeFileSync(path.join(dir, 'a.clj'), '(ns alpha (:require [my.macros :as m]))\n(m/defx hello [] 1)\n');
++      const cg = await CodeGraph.init(dir, { silent: true });
++      const result = await cg.indexAll();
++      expect(result.success).toBe(true);
++      const db = (cg as any).db.db;
++      expect(db.prepare("SELECT name, kind FROM nodes WHERE name='hello'").all()).toEqual([{ name: 'hello', kind: 'function' }]);
++      fs.writeFileSync(path.join(dir, '.clj-kondo', 'config.edn'), '{}');
++      await cg.indexAll();
++      expect(db.prepare("SELECT name FROM nodes WHERE name='hello'").all()).toEqual([]);
++      cg.destroy();
++    } finally {
++      fs.rmSync(dir, { recursive: true, force: true });
++    }
++  });
++});
